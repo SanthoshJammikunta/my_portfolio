@@ -1,0 +1,16 @@
+/*
+  # Cross-origin isolation lets the WebAssembly renderer (skwasm) draw on a
+  # worker thread. "credentialless" keeps the gstatic renderer and Google
+  # Fonts requests working without extra headers on their side.
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: credentialless
+  X-Content-Type-Options: nosniff
+
+/assets/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+/canvaskit/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+/icons/*
+  Cache-Control: public, max-age=604800

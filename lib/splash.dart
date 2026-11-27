@@ -7,7 +7,7 @@ import 'data.dart' as d;
 import 'main.dart'
     show white, ink, muted, line, green, greenDark, blue, blueLight, display, mono;
 
-const _photoAsset = 'assets/images/profile.png';
+const _photoAsset = 'assets/images/profile.jpg';
 
 /// Intro animation:
 ///  1. A green→blue ring draws itself around a circle.
@@ -33,7 +33,7 @@ class SplashScreen extends StatefulWidget {
 class _SplashScreenState extends State<SplashScreen>
     with TickerProviderStateMixin {
   late final main = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 4800));
+      vsync: this, duration: const Duration(milliseconds: 3400));
   late final idle = AnimationController(
       vsync: this, duration: const Duration(milliseconds: 2600))
     ..repeat();
@@ -115,7 +115,8 @@ class _SplashScreenState extends State<SplashScreen>
         final blur = (1 - focus) * 14;
         Widget photo = Image.asset(_photoAsset,
             width: p, height: p, fit: BoxFit.cover, gaplessPlayback: true);
-        if (blur > 0.05) {
+        // Blur filters are costly on phone GPUs, so phones skip them.
+        if (!small && blur > 0.05) {
           photo = ImageFiltered(
             imageFilter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
             child: photo,
@@ -246,7 +247,7 @@ class _SplashScreenState extends State<SplashScreen>
                             Widget glyph = Text(ch == ' ' ? ' ' : ch,
                                 style: display(small ? 34 : 54,
                                     color: isDot ? green : ink));
-                            if (s > 0.05) {
+                            if (!small && s > 0.05) {
                               glyph = ImageFiltered(
                                 imageFilter:
                                     ui.ImageFilter.blur(sigmaX: s, sigmaY: s),

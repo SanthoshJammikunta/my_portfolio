@@ -1,0 +1,3 @@
+# Each tab has its own URL (/work, /skills, ...). Real files are served
+# first; any other path falls back to the app, which shows the right page.
+/*  /index.html  200

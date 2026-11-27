@@ -30,6 +30,13 @@
   <link rel="icon" type="image/png" href="favicon.png"/>
 
   <title>Santhosh Jammikunta · Android & Flutter Developer</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+
+  <!-- Open connections early: the renderer comes from www.gstatic.com and the
+       Google Fonts files from fonts.gstatic.com. No preload of the app code:
+       the bootstrap picks main.dart.wasm or main.dart.js per browser. -->
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="manifest" href="manifest.json">
   <style>
     html, body { background: #ffffff; margin: 0; }
@@ -52,14 +59,8 @@
       if (l) { l.style.opacity = 0; setTimeout(function () { l.remove(); }, 300); }
     });
   </script>
-  <!--
-    You can customize the "flutter_bootstrap.js" script.
-    This is useful to provide a custom configuration to the Flutter loader
-    or to give the user feedback during the initialization process.
-
-    For more details:
-    * https://docs.flutter.dev/platform-integration/web/initialization
-  -->
-  <script src="flutter_bootstrap.js" async></script>
+  <!-- Bootstrap inlined at build time: saves a round trip before the app
+       code and renderer start downloading. -->
+  <script>{{flutter_bootstrap_js}}</script>
 </body>
 </html>

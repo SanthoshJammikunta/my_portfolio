@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:font_awesome_flutter/font_awesome_flutter.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'brand_icons.dart';
 import 'data.dart' as d;
 import 'splash.dart';
 
@@ -30,7 +33,66 @@ const projectIcons = [
   Icons.document_scanner_outlined,
 ];
 
-void main() => runApp(const PortfolioApp());
+void main() {
+  // Clean URLs like /work instead of /#/work.
+  usePathUrlStrategy();
+  runApp(const PortfolioApp());
+}
+
+/// One entry per nav tab; each gets its own page and URL.
+class SitePage {
+  final String name, path, index, label;
+  final String? title;
+  final Widget Function() body;
+  const SitePage(
+      this.name, this.path, this.index, this.label, this.title, this.body);
+}
+
+final sitePages = [
+  SitePage('Work', '/work', '01', 'Experience', 'Where I\'ve shipped.',
+      () => const Experience()),
+  SitePage('Skills', '/skills', '02', 'Skills', 'My toolbox.',
+      () => const Skills()),
+  SitePage('Projects', '/projects', '03', 'Projects', 'Things I\'ve built.',
+      () => const Projects()),
+  SitePage('Background', '/background', '04', 'Background',
+      'Education & wins.', () => const Background()),
+  SitePage('Contact', '/contact', '05', 'Contact', null, () => const Contact()),
+];
+
+/// Navigate to [path] unless it's already the current page.
+void goTo(BuildContext context, String path) {
+  if (ModalRoute.of(context)?.settings.name == path) return;
+  if (path == '/') {
+    Navigator.of(context).pushNamedAndRemoveUntil('/', (_) => false);
+  } else {
+    Navigator.of(context).pushNamed(path);
+  }
+}
+
+Route<void> _route(RouteSettings settings) {
+  final name = settings.name ?? '/';
+  final match = sitePages.where((p) => p.path == name);
+  final Widget page = match.isEmpty ? const HomePage() : TabPage(match.first);
+  return PageRouteBuilder(
+    settings: RouteSettings(
+        name: match.isEmpty ? '/' : name, arguments: settings.arguments),
+    transitionDuration: const Duration(milliseconds: 450),
+    reverseTransitionDuration: const Duration(milliseconds: 300),
+    pageBuilder: (_, _, _) => page,
+    transitionsBuilder: (_, animation, _, child) {
+      final a = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
+      return FadeTransition(
+        opacity: a,
+        child: SlideTransition(
+          position: Tween(begin: const Offset(0, 0.03), end: Offset.zero)
+              .animate(a),
+          child: child,
+        ),
+      );
+    },
+  );
+}
 
 class PortfolioApp extends StatelessWidget {
   const PortfolioApp({super.key});
@@ -53,20 +115,23 @@ class PortfolioApp extends StatelessWidget {
         textTheme: GoogleFonts.interTextTheme(base.textTheme)
             .apply(bodyColor: ink, displayColor: ink),
       ),
-      home: const Root(),
+      onGenerateRoute: _route,
+      // The splash plays once on first load, whichever page was opened.
+      builder: (context, child) => SplashGate(child: child!),
     );
   }
 }
 
-/// Plays the splash intro, then hands over to the portfolio page.
-class Root extends StatefulWidget {
-  const Root({super.key});
+/// Plays the splash intro, then reveals the app (and its pages) underneath.
+class SplashGate extends StatefulWidget {
+  final Widget child;
+  const SplashGate({super.key, required this.child});
 
   @override
-  State<Root> createState() => _RootState();
+  State<SplashGate> createState() => _SplashGateState();
 }
 
-class _RootState extends State<Root> {
+class _SplashGateState extends State<SplashGate> {
   bool showPage = false, splashDone = false;
 
   @override
@@ -75,7 +140,7 @@ class _RootState extends State<Root> {
       color: white,
       child: Stack(
         children: [
-          if (showPage) const PortfolioPage(),
+          if (showPage) widget.child,
           if (!splashDone)
             Positioned.fill(
               child: SplashScreen(
@@ -108,118 +173,311 @@ bool isWide(BuildContext context) => MediaQuery.sizeOf(context).width >= 900;
 // Page
 // ---------------------------------------------------------------------------
 
-class PortfolioPage extends StatefulWidget {
-  const PortfolioPage({super.key});
+/// Shared frame for every page: nav bar (with the current tab marked),
+/// mobile drawer, scrolling body and footer.
+class PageShell extends StatefulWidget {
+  /// The nav tab this page belongs to, or null for the home page.
+  final SitePage? current;
+  final List<Widget> children;
+  const PageShell({super.key, required this.current, required this.children});
 
   @override
-  State<PortfolioPage> createState() => _PortfolioPageState();
+  State<PageShell> createState() => _PageShellState();
 }
 
-class _PortfolioPageState extends State<PortfolioPage> {
-  final top = GlobalKey();
-  final sections = {
-    'Work': GlobalKey(),
-    'Skills': GlobalKey(),
-    'Projects': GlobalKey(),
-    'Background': GlobalKey(),
-    'Contact': GlobalKey(),
-  };
+class _PageShellState extends State<PageShell> {
+  final scroll = ScrollController();
 
-  void scrollToKey(GlobalKey key) {
-    final ctx = key.currentContext;
-    if (ctx != null) {
-      Scrollable.ensureVisible(ctx,
-          duration: const Duration(milliseconds: 800),
-          curve: Curves.easeInOutCubic);
-    }
+  @override
+  void dispose() {
+    scroll.dispose();
+    super.dispose();
   }
-
-  void scrollTo(String name) => scrollToKey(sections[name]!);
 
   @override
   Widget build(BuildContext context) {
     final wide = isWide(context);
-    return Scaffold(
-      backgroundColor: white,
-      appBar: PreferredSize(
-        preferredSize: const Size.fromHeight(72),
-        child: NavBar(
-          items: sections.keys.toList(),
-          onTap: scrollTo,
-          onLogo: () => scrollToKey(top),
-          onHire: () => scrollTo('Contact'),
-          wide: wide,
+    final current = widget.current;
+    return Title(
+      title: current == null
+          ? '${d.name} · ${d.title}'
+          : '${current.name} · ${d.name}',
+      color: ink,
+      child: Scaffold(
+        backgroundColor: white,
+        appBar: PreferredSize(
+          preferredSize: const Size.fromHeight(72),
+          child: NavBar(
+            items: [for (final p in sitePages) p.name],
+            active: current?.name,
+            onTap: (name) => goTo(
+                context, sitePages.firstWhere((p) => p.name == name).path),
+            onLogo: () => goTo(context, '/'),
+            onHire: () => goTo(context, '/contact'),
+            wide: wide,
+          ),
+        ),
+        endDrawer: wide
+            ? null
+            : Drawer(
+                backgroundColor: white,
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(24, 64, 24, 24),
+                  children: [
+                    for (final p in [null, ...sitePages])
+                      Builder(
+                        builder: (ctx) {
+                          final active = p?.name == current?.name;
+                          return InkWell(
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              goTo(context, p?.path ?? '/');
+                            },
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 14),
+                              child: Row(children: [
+                                Text(p?.index ?? '00',
+                                    style: mono(12, color: greenDark)),
+                                const SizedBox(width: 14),
+                                Text(p?.name ?? 'Home',
+                                    style: display(26,
+                                        color: active ? ink : muted)),
+                                if (active) ...[
+                                  const SizedBox(width: 10),
+                                  Container(
+                                    width: 8,
+                                    height: 8,
+                                    decoration: const BoxDecoration(
+                                        color: green, shape: BoxShape.circle),
+                                  ),
+                                ],
+                              ]),
+                            ),
+                          );
+                        },
+                      ),
+                  ],
+                ),
+              ),
+        body: SingleChildScrollView(
+          controller: scroll,
+          child: Column(
+            children: [
+              ...widget.children,
+              Footer(
+                onTop: () => scroll.animateTo(0,
+                    duration: const Duration(milliseconds: 700),
+                    curve: Curves.easeInOutCubic),
+              ),
+            ],
+          ),
         ),
       ),
-      endDrawer: wide
-          ? null
-          : Drawer(
-              backgroundColor: white,
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(24, 64, 24, 24),
-                children: [
-                  for (final (i, s) in sections.keys.indexed)
-                    Builder(
-                      builder: (ctx) => InkWell(
-                        onTap: () {
-                          Navigator.pop(ctx);
-                          scrollTo(s);
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          child: Row(children: [
-                            Text('0${i + 1}', style: mono(12, color: greenDark)),
-                            const SizedBox(width: 14),
-                            Text(s, style: display(26)),
-                          ]),
-                        ),
-                      ),
-                    ),
-                ],
+    );
+  }
+}
+
+class HomePage extends StatelessWidget {
+  const HomePage({super.key});
+
+  @override
+  Widget build(BuildContext context) => PageShell(
+        current: null,
+        children: [
+          HeroSection(
+            onContact: () => goTo(context, '/contact'),
+            onProjects: () => goTo(context, '/projects'),
+          ),
+          const Marquee(),
+          const Stats(),
+          const Section(
+            index: '00',
+            label: 'Explore',
+            title: 'Take a look around.',
+            child: ExploreLinks(),
+          ),
+        ],
+      );
+}
+
+class TabPage extends StatelessWidget {
+  final SitePage page;
+  const TabPage(this.page, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final i = sitePages.indexOf(page);
+    final next = i + 1 < sitePages.length ? sitePages[i + 1] : null;
+    return PageShell(
+      current: page,
+      children: [
+        Section(
+          index: page.index,
+          label: page.label,
+          title: page.title,
+          child: page.body(),
+        ),
+        NextPageLink(next: next),
+      ],
+    );
+  }
+}
+
+/// Grid of cards on the home page, one per tab page.
+class ExploreLinks extends StatelessWidget {
+  const ExploreLinks({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, c) {
+      final cols = c.maxWidth >= 900 ? 3 : (c.maxWidth >= 560 ? 2 : 1);
+      final w = (c.maxWidth - (cols - 1) * 16) / cols;
+      return Wrap(
+        spacing: 16,
+        runSpacing: 16,
+        children: [
+          for (final (i, p) in sitePages.indexed)
+            Reveal(
+              delay: Duration(milliseconds: 80 * i),
+              child: SizedBox(width: w, child: _ExploreCard(page: p)),
+            ),
+        ],
+      );
+    });
+  }
+}
+
+class _ExploreCard extends StatefulWidget {
+  final SitePage page;
+  const _ExploreCard({required this.page});
+
+  @override
+  State<_ExploreCard> createState() => _ExploreCardState();
+}
+
+class _ExploreCardState extends State<_ExploreCard> {
+  bool hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.page;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => hover = true),
+      onExit: (_) => setState(() => hover = false),
+      child: GestureDetector(
+        onTap: () => goTo(context, p.path),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+          transform: Matrix4.translationValues(0, hover ? -4 : 0, 0),
+          padding: const EdgeInsets.all(26),
+          decoration: BoxDecoration(
+            color: white,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: hover ? ink : line, width: 1.5),
+            boxShadow: [
+              BoxShadow(
+                color: ink.withValues(alpha: hover ? 0.10 : 0.03),
+                blurRadius: hover ? 30 : 12,
+                offset: Offset(0, hover ? 14 : 4),
               ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(p.index, style: mono(13, color: greenDark)),
+                    const SizedBox(height: 10),
+                    Text(p.name, style: display(28)),
+                    const SizedBox(height: 6),
+                    Text(p.title ?? 'Let\'s build something great.',
+                        style: const TextStyle(color: muted, fontSize: 15)),
+                  ],
+                ),
+              ),
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 250),
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: hover ? ink : white,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: hover ? ink : line, width: 1.5),
+                ),
+                child: Icon(Icons.arrow_outward,
+                    size: 20, color: hover ? white : ink),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// "Next: Skills →" at the bottom of a tab page (or back home on the last).
+class NextPageLink extends StatefulWidget {
+  final SitePage? next;
+  const NextPageLink({super.key, required this.next});
+
+  @override
+  State<NextPageLink> createState() => _NextPageLinkState();
+}
+
+class _NextPageLinkState extends State<NextPageLink> {
+  bool hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final next = widget.next;
+    final wide = isWide(context);
+    return Constrained(
+      padding: EdgeInsets.fromLTRB(20, wide ? 96 : 64, 20, 0),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => hover = true),
+        onExit: (_) => setState(() => hover = false),
+        child: GestureDetector(
+          onTap: () => goTo(context, next?.path ?? '/'),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(vertical: 28),
+            decoration: const BoxDecoration(
+              border: Border(top: BorderSide(color: line)),
             ),
-      body: SingleChildScrollView(
-        child: Column(
-          children: [
-            HeroSection(
-              key: top,
-              onContact: () => scrollTo('Contact'),
-              onProjects: () => scrollTo('Projects'),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(next == null ? 'BACK TO' : 'NEXT',
+                          style: const TextStyle(
+                              letterSpacing: 2.5,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: muted)),
+                      const SizedBox(height: 8),
+                      Text(next?.name ?? 'Home',
+                          style: display(wide ? 48 : 34,
+                              color: hover ? greenDark : ink)),
+                    ],
+                  ),
+                ),
+                AnimatedPadding(
+                  duration: const Duration(milliseconds: 250),
+                  padding: EdgeInsets.only(right: hover ? 0 : 12),
+                  child: Icon(Icons.arrow_forward,
+                      size: wide ? 36 : 28, color: hover ? greenDark : ink),
+                ),
+              ],
             ),
-            const Marquee(),
-            const Stats(),
-            Section(
-                key: sections['Work'],
-                index: '01',
-                label: 'Experience',
-                title: 'Where I\'ve shipped.',
-                child: const Experience()),
-            Section(
-                key: sections['Skills'],
-                index: '02',
-                label: 'Skills',
-                title: 'My toolbox.',
-                child: const Skills()),
-            Section(
-                key: sections['Projects'],
-                index: '03',
-                label: 'Projects',
-                title: 'Things I\'ve built.',
-                child: const Projects()),
-            Section(
-                key: sections['Background'],
-                index: '04',
-                label: 'Background',
-                title: 'Education & wins.',
-                child: const Background()),
-            Section(
-                key: sections['Contact'],
-                index: '05',
-                label: 'Contact',
-                title: null,
-                child: const Contact()),
-            Footer(onTop: () => scrollToKey(top)),
-          ],
+          ),
         ),
       ),
     );
@@ -514,12 +772,14 @@ class Logo extends StatelessWidget {
 
 class NavBar extends StatelessWidget {
   final List<String> items;
+  final String? active;
   final void Function(String) onTap;
   final VoidCallback onLogo, onHire;
   final bool wide;
   const NavBar({
     super.key,
     required this.items,
+    this.active,
     required this.onTap,
     required this.onLogo,
     required this.onHire,
@@ -546,7 +806,8 @@ class NavBar extends StatelessWidget {
                 ),
                 const Spacer(),
                 if (wide) ...[
-                  for (final i in items) NavLink(i, onTap: () => onTap(i)),
+                  for (final i in items)
+                    NavLink(i, active: i == active, onTap: () => onTap(i)),
                   const SizedBox(width: 16),
                   FilledButton(
                     onPressed: onHire,
@@ -576,8 +837,10 @@ class NavBar extends StatelessWidget {
 
 class NavLink extends StatefulWidget {
   final String text;
+  final bool active;
   final VoidCallback onTap;
-  const NavLink(this.text, {super.key, required this.onTap});
+  const NavLink(this.text,
+      {super.key, required this.onTap, this.active = false});
 
   @override
   State<NavLink> createState() => _NavLinkState();
@@ -599,12 +862,14 @@ class _NavLinkState extends State<NavLink> {
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Text(widget.text,
                 style: TextStyle(
-                    color: hover ? ink : muted, fontWeight: FontWeight.w500)),
+                    color: hover || widget.active ? ink : muted,
+                    fontWeight:
+                        widget.active ? FontWeight.w700 : FontWeight.w500)),
             const SizedBox(height: 4),
             AnimatedContainer(
               duration: const Duration(milliseconds: 200),
               height: 2,
-              width: hover ? 20 : 0,
+              width: widget.active ? 28 : (hover ? 20 : 0),
               color: green,
             ),
           ]),
@@ -727,12 +992,12 @@ class HeroSection extends StatelessWidget {
               child: const Text('See my work'),
             ),
             SocialCircle(
-              icon: FontAwesomeIcons.linkedinIn,
+              brand: Brand.linkedin,
               tooltip: 'LinkedIn',
               onTap: () => openLink(d.linkedin),
             ),
             SocialCircle(
-              icon: FontAwesomeIcons.github,
+              brand: Brand.github,
               tooltip: 'GitHub',
               onTap: () => openLink(d.github),
             ),
@@ -1822,7 +2087,9 @@ class _TiltCardState extends State<TiltCard> {
 
     return LayoutBuilder(builder: (context, c) {
       return MouseRegion(
-        cursor: p.link != null ? SystemMouseCursors.click : MouseCursor.defer,
+        cursor: p.link != null || p.shots.isNotEmpty
+            ? SystemMouseCursors.click
+            : MouseCursor.defer,
         onEnter: (_) => setState(() => hover = true),
         onExit: (_) => setState(() {
           hover = false;
@@ -1833,7 +2100,11 @@ class _TiltCardState extends State<TiltCard> {
               (e.localPosition.dy / 400) * 2 - 1,
             )),
         child: GestureDetector(
-          onTap: p.link != null ? () => openLink(p.link!) : null,
+          onTap: p.shots.isNotEmpty
+              ? () => openGallery(context, p)
+              : p.link != null
+                  ? () => openLink(p.link!)
+                  : null,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
             transformAlignment: Alignment.center,
@@ -1858,9 +2129,14 @@ class _TiltCardState extends State<TiltCard> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Colorful header panel
+                // Screenshot preview, or the colorful icon panel when the
+                // project has no screenshots.
+                if (p.shots.isNotEmpty)
+                  ShotsHeader(
+                      project: p, index: i, accent: accent, hover: hover)
+                else
                 Container(
-                  height: 150,
+                  height: 200,
                   margin: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(18),
@@ -1929,7 +2205,7 @@ class _TiltCardState extends State<TiltCard> {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(22, 10, 22, 24),
                   child: SizedBox(
-                    height: 190,
+                    height: 215,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -1975,6 +2251,414 @@ class _TiltCardState extends State<TiltCard> {
         ),
       );
     });
+  }
+}
+
+/// Card header showing a project's screenshots: a fan of phone screens for
+/// mobile apps, or the cover image for wide shots. Spreads out on hover.
+class ShotsHeader extends StatelessWidget {
+  final d.Project project;
+  final int index;
+  final Color accent;
+  final bool hover;
+  const ShotsHeader({
+    super.key,
+    required this.project,
+    required this.index,
+    required this.accent,
+    required this.hover,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = project;
+    const height = 200.0;
+    const dur = Duration(milliseconds: 350);
+    const curve = Curves.easeOutCubic;
+
+    Widget phone(String path, double w) => Container(
+          width: w,
+          height: w / 0.565,
+          decoration: BoxDecoration(
+            color: white,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: white, width: 3),
+            boxShadow: [
+              BoxShadow(
+                color: ink.withValues(alpha: 0.18),
+                blurRadius: 18,
+                offset: const Offset(0, 8),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(9),
+            child: Image.asset(path, fit: BoxFit.cover),
+          ),
+        );
+
+    final Widget preview;
+    if (p.deviceShots) {
+      // Product photos side by side on white, lifting on hover.
+      preview = Positioned.fill(
+        child: Container(
+          color: white,
+          padding: const EdgeInsets.fromLTRB(12, 30, 12, 34),
+          child: Row(children: [
+            for (final (k, path) in p.shots.take(3).indexed)
+              Expanded(
+                child: AnimatedSlide(
+                  duration: dur,
+                  curve: curve,
+                  offset: Offset(0, hover ? -0.04 - k * 0.02 : 0),
+                  child: AnimatedScale(
+                    duration: dur,
+                    curve: curve,
+                    scale: hover ? 1.06 : 1,
+                    child: Image.asset(path, fit: BoxFit.contain),
+                  ),
+                ),
+              ),
+          ]),
+        ),
+      );
+    } else if (p.phoneShots) {
+      final shown = p.shots.take(3).toList();
+      const w = 88.0;
+      final spread = hover ? 70.0 : 54.0;
+      // Paint the sides first so the middle screen sits on top.
+      final order = [
+        if (shown.length > 1) (shown[1], -1),
+        if (shown.length > 2) (shown[2], 1),
+        (shown[0], 0),
+      ];
+      preview = Stack(
+        alignment: Alignment.center,
+        children: [
+          for (final (path, side) in order)
+            AnimatedContainer(
+              duration: dur,
+              curve: curve,
+              transformAlignment: Alignment.bottomCenter,
+              transform: Matrix4.identity()
+                ..translateByDouble(side * spread, side == 0 ? (hover ? -6 : 0) : 14, 0, 1)
+                ..rotateZ(side * (hover ? 0.14 : 0.10)),
+              child: phone(path, side == 0 ? w : w * 0.9),
+            ),
+        ],
+      );
+    } else {
+      preview = Positioned.fill(
+        child: AnimatedScale(
+          duration: dur,
+          curve: curve,
+          scale: hover ? 1.06 : 1,
+          child: Image.asset(p.shots.first, fit: BoxFit.cover),
+        ),
+      );
+    }
+
+    return Container(
+      width: double.infinity,
+      height: height,
+      margin: const EdgeInsets.all(10),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [accent.withValues(alpha: 0.16), accent.withValues(alpha: 0.05)],
+        ),
+      ),
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          preview,
+          // Number badge
+          Positioned(
+            left: 12,
+            top: 12,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: white.withValues(alpha: 0.92),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text('0${index + 1}', style: mono(11, color: accent)),
+            ),
+          ),
+          // "View N screens" chip
+          Positioned(
+            left: 12,
+            bottom: 12,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 250),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: hover ? ink : white.withValues(alpha: 0.94),
+                borderRadius: BorderRadius.circular(999),
+                boxShadow: [
+                  BoxShadow(
+                    color: ink.withValues(alpha: 0.10),
+                    blurRadius: 10,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.photo_library_outlined,
+                    size: 14, color: hover ? white : ink),
+                const SizedBox(width: 6),
+                Text(
+                    p.deviceShots
+                        ? 'See the ${p.shotsLabel}'
+                        : 'View ${p.shots.length} ${p.shotsLabel}',
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: hover ? white : ink)),
+              ]),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Opens a full-screen gallery of a project's screenshots.
+Future<void> openGallery(BuildContext context, d.Project project) {
+  return showGeneralDialog(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: 'Close gallery',
+    barrierColor: ink.withValues(alpha: 0.95),
+    transitionDuration: const Duration(milliseconds: 280),
+    pageBuilder: (_, _, _) => ProjectGallery(project: project),
+    transitionBuilder: (_, a, _, child) {
+      final c = CurvedAnimation(parent: a, curve: Curves.easeOutCubic);
+      return FadeTransition(
+        opacity: c,
+        child: ScaleTransition(
+            scale: Tween(begin: 0.96, end: 1.0).animate(c), child: child),
+      );
+    },
+  );
+}
+
+class ProjectGallery extends StatefulWidget {
+  final d.Project project;
+  const ProjectGallery({super.key, required this.project});
+
+  @override
+  State<ProjectGallery> createState() => _ProjectGalleryState();
+}
+
+class _ProjectGalleryState extends State<ProjectGallery> {
+  final pages = PageController();
+  int current = 0;
+
+  @override
+  void dispose() {
+    pages.dispose();
+    super.dispose();
+  }
+
+  void go(int delta) {
+    final n = widget.project.shots.length;
+    final next = (current + delta).clamp(0, n - 1);
+    pages.animateToPage(next,
+        duration: const Duration(milliseconds: 350), curve: Curves.easeOutCubic);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.project;
+    final size = MediaQuery.sizeOf(context);
+    final wide = size.width >= 700;
+    // A caption can point at its own page (e.g. one reader's product page).
+    final captionLink =
+        current < p.captions.length ? p.captions[current].$3 : null;
+    final link = captionLink ?? p.link;
+
+    Widget roundButton(IconData icon, VoidCallback? onTap, String tip) =>
+        Tooltip(
+          message: tip,
+          child: Material(
+            color: onTap == null
+                ? white.withValues(alpha: 0.08)
+                : white.withValues(alpha: 0.16),
+            shape: const CircleBorder(),
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: onTap,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Icon(icon,
+                    color: onTap == null
+                        ? white.withValues(alpha: 0.3)
+                        : white,
+                    size: 22),
+              ),
+            ),
+          ),
+        );
+
+    return Focus(
+      autofocus: true,
+      onKeyEvent: (_, e) {
+        if (e is! KeyDownEvent) return KeyEventResult.ignored;
+        if (e.logicalKey == LogicalKeyboardKey.arrowRight) go(1);
+        if (e.logicalKey == LogicalKeyboardKey.arrowLeft) go(-1);
+        if (e.logicalKey == LogicalKeyboardKey.escape) Navigator.pop(context);
+        return KeyEventResult.handled;
+      },
+      child: Material(
+        type: MaterialType.transparency,
+        child: SafeArea(
+          child: Column(
+            children: [
+              // Top bar: title, counter, close
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 12, 12, 8),
+                child: Row(children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(p.title,
+                            style: display(wide ? 26 : 20, color: white)),
+                        const SizedBox(height: 4),
+                        Text('${current + 1} / ${p.shots.length}',
+                            style: mono(12,
+                                color: white.withValues(alpha: 0.6))),
+                      ],
+                    ),
+                  ),
+                  roundButton(
+                      Icons.close, () => Navigator.pop(context), 'Close'),
+                ]),
+              ),
+              // Images
+              Expanded(
+                child: Row(children: [
+                  if (wide)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 16),
+                      child: roundButton(Icons.chevron_left,
+                          current > 0 ? () => go(-1) : null, 'Previous'),
+                    ),
+                  Expanded(
+                    child: ScrollConfiguration(
+                      // Let mouse users drag between screenshots too.
+                      behavior: ScrollConfiguration.of(context).copyWith(
+                        dragDevices: PointerDeviceKind.values.toSet(),
+                      ),
+                      child: PageView(
+                        controller: pages,
+                        onPageChanged: (i) => setState(() => current = i),
+                        children: [
+                          for (final s in p.shots)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 16, vertical: 12),
+                              child: Center(
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(
+                                      p.phoneShots ? 18 : 14),
+                                  child: Image.asset(s, fit: BoxFit.contain),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (wide)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 16),
+                      child: roundButton(
+                          Icons.chevron_right,
+                          current < p.shots.length - 1 ? () => go(1) : null,
+                          'Next'),
+                    ),
+                ]),
+              ),
+              // Explanation for the current image
+              if (current < p.captions.length)
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 250),
+                  child: Container(
+                    key: ValueKey(current),
+                    constraints: const BoxConstraints(maxWidth: 640),
+                    padding: const EdgeInsets.fromLTRB(24, 4, 24, 0),
+                    child: Column(children: [
+                      Text(p.captions[current].$1,
+                          textAlign: TextAlign.center,
+                          style: display(wide ? 22 : 18, color: white)),
+                      const SizedBox(height: 8),
+                      Text(p.captions[current].$2,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                              color: white.withValues(alpha: 0.72),
+                              fontSize: wide ? 15 : 13.5,
+                              height: 1.55)),
+                    ]),
+                  ),
+                ),
+              // Dots + link
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+                child: Column(children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      for (var i = 0; i < p.shots.length; i++)
+                        GestureDetector(
+                          onTap: () => go(i - current),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 250),
+                            margin: const EdgeInsets.symmetric(horizontal: 4),
+                            width: i == current ? 22 : 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: i == current
+                                  ? green
+                                  : white.withValues(alpha: 0.35),
+                              borderRadius: BorderRadius.circular(9),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (link != null) ...[
+                    const SizedBox(height: 16),
+                    FilledButton.icon(
+                      onPressed: () => openLink(link),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: white,
+                        foregroundColor: ink,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 22, vertical: 16),
+                      ),
+                      icon: const Icon(Icons.arrow_outward, size: 18),
+                      label: Text(link.contains('play.google')
+                          ? 'View on Google Play'
+                          : link.contains('caenrfid')
+                              ? 'See it on CAEN RFID'
+                              : link.contains('rugtek')
+                                  ? 'See the i1 on Rugtek'
+                                  : 'Visit project page'),
+                    ),
+                  ],
+                ]),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -2137,12 +2821,12 @@ class Contact extends StatelessWidget {
                             openLink('tel:${d.phone.replaceAll(' ', '')}'),
                       ),
                       ContactButton(
-                        icon: FontAwesomeIcons.linkedinIn.data,
+                        brand: Brand.linkedin,
                         text: 'LinkedIn',
                         onTap: () => openLink(d.linkedin),
                       ),
                       ContactButton(
-                        icon: FontAwesomeIcons.github.data,
+                        brand: Brand.github,
                         text: 'GitHub',
                         onTap: () => openLink(d.github),
                       ),
@@ -2159,13 +2843,15 @@ class Contact extends StatelessWidget {
 }
 
 class ContactButton extends StatefulWidget {
-  final IconData icon;
+  final IconData? icon;
+  final Brand? brand;
   final String text;
   final bool primary;
   final VoidCallback onTap;
   const ContactButton({
     super.key,
-    required this.icon,
+    this.icon,
+    this.brand,
     required this.text,
     required this.onTap,
     this.primary = false,
@@ -2198,7 +2884,9 @@ class _ContactButtonState extends State<ContactButton> {
                 width: 1.5),
           ),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(widget.icon, color: fg, size: 20),
+            widget.brand != null
+                ? BrandIcon(widget.brand!, color: fg, size: 18)
+                : Icon(widget.icon, color: fg, size: 20),
             const SizedBox(width: 12),
             Flexible(
               child: Text(widget.text,
@@ -2220,12 +2908,12 @@ class _ContactButtonState extends State<ContactButton> {
 
 /// Round outlined brand-icon button that fills with ink and lifts on hover.
 class SocialCircle extends StatefulWidget {
-  final FaIconData icon;
+  final Brand brand;
   final String tooltip;
   final VoidCallback onTap;
   const SocialCircle({
     super.key,
-    required this.icon,
+    required this.brand,
     required this.tooltip,
     required this.onTap,
   });
@@ -2267,7 +2955,7 @@ class _SocialCircleState extends State<SocialCircle> {
                   ),
               ],
             ),
-            child: FaIcon(widget.icon, size: 20, color: hover ? white : ink),
+            child: BrandIcon(widget.brand, size: 20, color: hover ? white : ink),
           ),
         ),
       ),
@@ -2307,13 +2995,13 @@ class Footer extends StatelessWidget {
                   tooltip: 'LinkedIn',
                   onPressed: () => openLink(d.linkedin),
                   color: ink,
-                  icon: const FaIcon(FontAwesomeIcons.linkedinIn, size: 17),
+                  icon: const BrandIcon(Brand.linkedin, size: 16, color: ink),
                 ),
                 IconButton(
                   tooltip: 'GitHub',
                   onPressed: () => openLink(d.github),
                   color: ink,
-                  icon: const FaIcon(FontAwesomeIcons.github, size: 18),
+                  icon: const BrandIcon(Brand.github, size: 18, color: ink),
                 ),
                 const SizedBox(width: 8),
                 TextButton.icon(
